@@ -1,8 +1,8 @@
 /* Waleed Fitness — service worker
-   Cache: wfit-v3 — bump the version on every release so old caches are dropped.
+   Cache: wfit-v4 — bump the version on every release so old caches are dropped.
    The app itself is a single self-contained index.html (all images and fonts
    are embedded in it), so caching the page makes the whole app work offline. */
-var CACHE = "wfit-v3";
+var CACHE = "wfit-v4";
 var CORE = [
   "./index.html",
   "./",
