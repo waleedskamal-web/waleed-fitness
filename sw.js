@@ -1,8 +1,8 @@
 /* Waleed Fitness — service worker
-   Cache: wfit-v4 — bump the version on every release so old caches are dropped.
+   Cache: wfit-v5 — bump the version on every release so old caches are dropped.
    The app itself is a single self-contained index.html (all images and fonts
    are embedded in it), so caching the page makes the whole app work offline. */
-var CACHE = "wfit-v4";
+var CACHE = "wfit-v5";
 var CORE = [
   "./index.html",
   "./",
@@ -70,4 +70,4 @@ self.addEventListener("fetch", function (event) {
   }
 });
 
-/* v4: program day labels now in words (اليوم الأول …) — cache unchanged. */
+/* v5: 3 data-loss bug fixes (food form, session resume, onboarding validation). */
