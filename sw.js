@@ -69,3 +69,5 @@ self.addEventListener("fetch", function (event) {
     );
   }
 });
+
+/* v4: program day labels now in words (اليوم الأول …) — cache unchanged. */
