@@ -290,6 +290,7 @@
       .field label{display:block; font-weight:800; font-size:14px; margin-bottom:6px}
       .field .hint{font-weight:600; color:var(--mut); font-size:12.5px}
       .inp{width:100%; background:var(--bg2); border:1.5px solid var(--line); border-radius:13px; padding:11px 13px; font-size:16.5px; font-weight:700; outline:none; transition:border-color .15s}
+      .inp.bad{border-color:var(--danger)!important; box-shadow:0 0 0 2px rgba(var(--danger-rgb),.30)}
       .inp:focus{border-color:var(--acc)}
       .grid2{display:grid; grid-template-columns:1fr 1fr; gap:11px}
       .grid3{display:grid; grid-template-columns:1fr 1fr 1fr; gap:11px}
@@ -974,7 +975,7 @@
 
   /* ================= state ================= */
   var LS_KEY = "hadeed_fit_v1";
-  var DEFAULTS = function(){ return { profile:null, inbody:[], workouts:[], food:{}, xp:0, prEvents:0, onboarded:false, guest:false }; };
+  var DEFAULTS = function(){ return { profile:null, inbody:[], workouts:[], food:{}, xp:0, prEvents:0, onboarded:false, guest:false, activeSession:null }; };
   var S = DEFAULTS();
   try { var raw = localStorage.getItem(LS_KEY); if(raw){ var p = JSON.parse(raw); if(p && typeof p==="object") S = Object.assign(DEFAULTS(), p); } } catch(e){}
   function save(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(S)); }catch(e){} }
@@ -1303,10 +1304,16 @@
     countUp($("statVolume"), totalVolume());
     countUp($("statPRs"), Object.keys(prs).length);
     countUp($("statStreak"), streak);
-    // today's workout button
+    // today's workout button — resume if a session is in progress
     var prog=buildProgram()||[]; var idx=prog.length? (S.workouts.length%prog.length) : 0; var todayDay=prog[idx]||prog[0]||{t:"تمرين النهاردة"};
-    $("btnTodayWorkout").textContent="ابدأ تمرين النهاردة: اليوم "+DAY_ORD[idx]+" — "+todayDay.t;
-    $("btnTodayWorkout").onclick=function(){ if(prog.length) startWorkout(idx); };
+    var rl=resumeLabel();
+    if(rl){
+      $("btnTodayWorkout").textContent="▶ كمّل تمرينك: "+rl.title+" ("+rl.done+"/"+rl.total+" مجموعة)";
+      $("btnTodayWorkout").onclick=function(){ resumeWorkout(); };
+    } else {
+      $("btnTodayWorkout").textContent="ابدأ تمرين النهاردة: اليوم "+DAY_ORD[idx]+" — "+todayDay.t;
+      $("btnTodayWorkout").onclick=function(){ if(prog.length) startWorkout(idx); };
+    }
     // last inbody card
     var box=$("homeInbody"); box.innerHTML="";
     var ib=latestInbody();
@@ -1448,6 +1455,14 @@
     bindTrackControls();
     $("progReasons").innerHTML=programReasons().map(function(r){ return "<li>"+esc(r)+"</li>"; }).join("");
     var wrap=$("programDays"); wrap.innerHTML="";
+    var rl2=resumeLabel();
+    if(rl2){
+      var rb=el("div","card flat"); rb.style.cssText="margin-bottom:12px; border-color:var(--acc)";
+      rb.innerHTML='<b style="font-size:16px">▶ عندك تمرين جاري: '+esc(rl2.title)+'</b><div class="small muted" style="font-weight:700; margin-top:4px">خلصت '+rl2.done+' من '+rl2.total+' مجموعة — كمّل من مكان ما وقفت.</div>';
+      var rbtn=el("button","btn btn-acc","كمّل تمرينك"); rbtn.style.cssText="min-height:46px; padding:9px 18px; margin-top:10px";
+      rbtn.addEventListener("click", function(){ resumeWorkout(); });
+      rb.appendChild(rbtn); wrap.appendChild(rb);
+    }
     buildProgram().forEach(function(day, di){
       var head=el("div","day-head");
       head.innerHTML='<span class="dn num">'+(di+1)+'</span><div><h3>اليوم '+DAY_ORD[di]+' — '+esc(day.t)+'</h3><div class="focus">'+esc(day.focus)+'</div></div>';
@@ -1514,12 +1529,42 @@
 
   /* ================= workout session ================= */
   var session=null; // {dayIndex, day, items:[{ex, scheme, sets:[{w,r,done}], lastW, lastR}]}
+  /* v5: persist the in-progress workout so a tab tap / reload can never lose
+     recorded sets. S.activeSession is the serializable copy; it is cleared
+     only when the workout is finished or the user taps «إلغاء». */
+  function serializeSession(){
+    if(!session) return null;
+    return { dayIndex:session.dayIndex, quick20:!!session.quick20, dayTitle:session.day.t, focus:session.day.focus||"", startedAt:session.startedAt,
+      items: session.items.map(function(it){ return { exId:it.ex.id, scheme:{sets:it.scheme.sets, reps:it.scheme.reps, rest:it.scheme.rest}, sets: it.sets.map(function(s){ return {w:s.w, r:s.r, done:!!s.done, rpe:s.rpe||null}; }) }; }) };
+  }
+  function saveSession(){ try{ S.activeSession = session? serializeSession() : null; save(); }catch(e){} }
+  function restoreSession(){
+    var a=S.activeSession; if(!a || !a.items || !a.items.length) return false;
+    var items=[];
+    for(var i=0;i<a.items.length;i++){ var it=a.items[i]; var ex=exById(it.exId); if(!ex) return false;
+      items.push({ ex:ex, scheme:it.scheme, sets: it.sets.map(function(s){ return {w:s.w, r:s.r, done:!!s.done, rpe:s.rpe||null}; }) }); }
+    session={ dayIndex:a.dayIndex, quick20:!!a.quick20, day:{ t:a.dayTitle, focus:a.focus||"", ex: items.map(function(it){ return it.ex.id; }) }, startedAt:a.startedAt||Date.now(), items:items };
+    return true;
+  }
+  function resumeWorkout(){
+    if(restoreSession()){ renderSession(); go("workout"); stopTimer(); if(session.items[0]) setTimerPreset(session.items[0].scheme.rest); }
+    else toast("مفيش تمرين جاري دلوقتي");
+  }
+  function resumeLabel(){
+    if(!S.activeSession) return null;
+    var done=0, total=0;
+    S.activeSession.items.forEach(function(it){ it.sets.forEach(function(s){ total++; if(s.done) done++; }); });
+    return { title:S.activeSession.dayTitle, done:done, total:total };
+  }
   function lastPerformance(exId){
     for(var i=S.workouts.length-1;i>=0;i--){ var w=S.workouts[i]; for(var j=0;j<w.exercises.length;j++){ if(w.exercises[j].exId===exId){ var done=w.exercises[j].sets.filter(function(s){ return s.done; }); if(done.length) return done[done.length-1]; } } }
     return null;
   }
   function startWorkout(dayIndex){
     var p=S.profile; if(!p){ startOnboarding(false); return; }
+    // one active session at a time: if a workout is already in progress, resume
+    // it instead of silently discarding its recorded sets
+    if(S.activeSession){ toast("عندك تمرين جاري — كمّلناه من مكان ما وقفت"); resumeWorkout(); return; }
     var prog=buildProgram(); var day=prog[dayIndex]||prog[0];
     if(!day){ toast("لسه مفيش برنامج جاهز — كمّل بياناتك الأول"); return; }
     var adj=(typeof sessionAdjust==="function")? sessionAdjust() : null; /* ديلود/جاهزية: تخفيض فعلي للأوزان والمجموعات */
@@ -1530,6 +1575,7 @@
       var sets=[]; for(var k=0;k<sc.sets;k++) sets.push({ w:w0, r:"", done:false });
       return { ex:ex, scheme:sc, sets:sets };
     })};
+    saveSession();
     renderSession(); go("workout"); stopTimer(); setTimerPreset(session.items[0].scheme.rest);
   }
   function renderSession(){
@@ -1555,6 +1601,7 @@
       inp.addEventListener("input", function(){
         var it=session.items[+inp.dataset.ii], st=it.sets[+inp.dataset.si];
         st[inp.dataset.f]= inp.value===""? "" : parseFloat(inp.value);
+        saveSession();
       });
     });
     wrap.querySelectorAll("[data-done]").forEach(function(btn){
@@ -1575,7 +1622,7 @@
           }
           setTimerPreset(it.scheme.rest); startTimer();
         } else { st.done=false; addXP(-5); btn.classList.remove("done"); btn.textContent="خلصت المجموعة"; }
-        save(); updateSessProgress();
+        saveSession(); updateSessProgress();
       });
     });
     updateSessProgress();
@@ -1587,7 +1634,7 @@
     $("sessProgText").textContent="خلصت "+done+" من "+total+" مجموعة";
     $("btnFinishWorkout").disabled = done===0;
   }
-  $("btnQuitWorkout").addEventListener("click", function(){ stopTimer(); session=null; go("program"); });
+  $("btnQuitWorkout").addEventListener("click", function(){ stopTimer(); session=null; S.activeSession=null; save(); go("program"); });
   $("btnFinishWorkout").addEventListener("click", function(){
     if(!session) return;
     var volume=0, anyDone=false;
@@ -1605,7 +1652,7 @@
     $("doneText").textContent=session.day.t+" — "+exercises.length+" تمارين، وكسبت "+xpGain+" نقطة على الإنهاء (غير نقاط المجموعات).";
     $("doneCoach").textContent=COACH_NAME+" بيقولك: "+COACH_DONE[Math.floor(Math.random()*COACH_DONE.length)];
     $("doneModal").classList.add("on"); confetti();
-    session=null;
+    session=null; S.activeSession=null; save();
   });
   document.querySelector('#doneModal [data-close]').addEventListener("click", function(){ go("home"); });
 
@@ -1622,10 +1669,10 @@
 
   /* ================= food ================= */
   var QUICK=[
-    {n:"بيضة مسلوقة", c:78, p:6},{n:"صدر فراخ مشوي ١٠٠جم", c:165, p:31},{n:"رز أبيض مطبوخ (كوب)", c:205, p:4},
-    {n:"مكرونة مطبوخة (كوب)", c:220, p:8},{n:"فول مدمس (كوب)", c:230, p:12},{n:"رغيف عيش بلدي", c:170, p:5},
-    {n:"زبادي ١٧٠جم", c:100, p:9},{n:"كوب لبن كامل", c:150, p:8},{n:"موزة واحدة", c:105, p:1},
-    {n:"تونة مصفاة (علبة)", c:190, p:26},{n:"جبنة قريش ١٠٠جم", c:98, p:11},{n:"شوفان (نص كوب ناشف)", c:190, p:6}
+    {n:"بيضة مسلوقة", c:78, p:6, cb:1, f:5},{n:"صدر فراخ مشوي ١٠٠جم", c:165, p:31, cb:0, f:4},{n:"رز أبيض مطبوخ (كوب)", c:205, p:4, cb:45, f:0},
+    {n:"مكرونة مطبوخة (كوب)", c:220, p:8, cb:43, f:1},{n:"فول مدمس (كوب)", c:230, p:12, cb:40, f:1},{n:"رغيف عيش بلدي", c:170, p:5, cb:35, f:1},
+    {n:"زبادي ١٧٠جم", c:100, p:9, cb:8, f:3},{n:"كوب لبن كامل", c:150, p:8, cb:12, f:8},{n:"موزة واحدة", c:105, p:1, cb:27, f:0},
+    {n:"تونة مصفاة (علبة)", c:190, p:26, cb:0, f:8},{n:"جبنة قريش ١٠٠جم", c:98, p:11, cb:3, f:4},{n:"شوفان (نص كوب ناشف)", c:190, p:6, cb:32, f:3}
   ];
   function renderFood(){
     var ci=calorieInfo(), t=todayStr(), list=S.food[t]||[];
@@ -1649,23 +1696,26 @@
     var qg=$("quickFoods"); qg.innerHTML="";
     QUICK.forEach(function(q){
       var b=el("button","quick", "<b>"+esc(q.n)+"</b><span>"+q.c+" سعرة — بروتين "+q.p+" جم</span>");
-      b.addEventListener("click", function(){ addFood(q.n, q.c, q.p); });
+      b.addEventListener("click", function(){ addFood(q.n, q.c, q.p, q.cb, q.f); });
       qg.appendChild(b);
     });
   }
-  function addFood(name, cal, protein){
+  function addFood(name, cal, protein, carbs, fat){
     var t=todayStr(); if(!S.food[t]) S.food[t]=[];
-    S.food[t].push({ name:name, cal:cal, protein:protein||0 });
+    S.food[t].push({ name:name, cal:cal, protein:protein||0, c:carbs||0, f:fat||0 });
     addXP(5); save(); renderFood();
+    // reset the ENTIRE food form so nothing carries over to the next entry
+    ["foodName","foodCal","foodProtein","foodCarbs","foodFat"].forEach(function(id){ var e=$(id); if(e) e.value=""; });
     toast(COACH_FOOD[Math.floor(Math.random()*COACH_FOOD.length)]+" (+5 XP)");
     if(currentView==="home") renderHome();
   }
   $("btnAddFood").addEventListener("click", function(){
     var name=$("foodName").value.trim(), cal=parseFloat($("foodCal").value), pr=parseFloat($("foodProtein").value)||0;
+    var cbEl=$("foodCarbs"), ftEl=$("foodFat");
+    var cb=cbEl&&cbEl.value? parseFloat(cbEl.value)||0 : 0, ft=ftEl&&ftEl.value? parseFloat(ftEl.value)||0 : 0;
     if(!name){ toast("اكتب اسم الأكلة"); return; }
     if(!cal || cal<0){ toast("اكتب السعرات التقريبية"); return; }
-    addFood(name, Math.round(cal), pr);
-    $("foodName").value=""; $("foodCal").value=""; $("foodProtein").value="";
+    addFood(name, Math.round(cal), pr, cb, ft);
   });
 
   /* ================= progress ================= */
@@ -1888,6 +1938,8 @@
       box.appendChild(f);
       $("obSexM").addEventListener("click", function(){ onbData.sex="m"; renderOnb(); });
       $("obSexF").addEventListener("click", function(){ onbData.sex="f"; renderOnb(); });
+      // clear the red highlight as soon as the user fixes a field
+      ["obAge","obHeight","obWeight"].forEach(function(id){ var e=$(id); if(e) e.addEventListener("input", function(){ e.classList.remove("bad"); }); });
       next.textContent="يلا بينا، ابدأ!"; next.disabled=false;
     }
     if(onbStep===0 || onbStep===4){
@@ -1913,14 +1965,22 @@
   $("onbBack").addEventListener("click", function(){ if(onbStep>0){ onbStep--; renderOnb(); } });
   $("onbNext").addEventListener("click", function(){
     if(onbStep<ONB_TOTAL-1){ onbStep++; renderOnb(); return; }
-    // collect step 3
+    // validate ALL fields in ONE pass — one submit tells him everything at once
     onbData.name=$("obName").value.trim();
     onbData.age=parseInt($("obAge").value,10);
     onbData.height=parseInt($("obHeight").value,10);
     onbData.weight=parseFloat($("obWeight").value);
-    if(!onbData.age || onbData.age<10 || onbData.age>90){ toast("اكتب سنك صح"); return; }
-    if(!onbData.height || onbData.height<120 || onbData.height>230){ toast("اكتب طولك بالسنتيمتر"); return; }
-    if(!onbData.weight || onbData.weight<30){ toast("اكتب وزنك الحالي"); return; }
+    var errs=[];
+    var badAge=!onbData.age || onbData.age<10 || onbData.age>90;
+    var badH=!onbData.height || onbData.height<120 || onbData.height>230;
+    var badW=!onbData.weight || onbData.weight<30;
+    $("obAge").classList.toggle("bad", badAge);
+    $("obHeight").classList.toggle("bad", badH);
+    $("obWeight").classList.toggle("bad", badW);
+    if(badAge) errs.push("سنك (من ١٠ لـ ٩٠ سنة)");
+    if(badH) errs.push("طولك بالسنتيمتر (من ١٢٠ لـ ٢٣٠)");
+    if(badW) errs.push("وزنك الحالي (٣٠ كجم أو أكتر)");
+    if(errs.length){ toast("راجع الحاجات دي مرة واحدة: "+errs.join("، ")); return; }
     var isNew=!S.profile;
     var trkF=onbData.track||"fitness";
     S.profile={ name:onbData.name, goal:TRACK_GOAL[trkF], track:trkF, level:onbData.level||"mid", place:onbData.place||"gym", days:onbData.days, sex:onbData.sex, age:onbData.age, height:onbData.height, weight:onbData.weight, activity:onbData.activity, split:(S.profile&&S.profile.split)||undefined };
@@ -2267,6 +2327,7 @@
   }
   function startQuickWorkout(){
     var p=S.profile; if(!p){ startOnboarding(false); return; }
+    if(S.activeSession){ toast("عندك تمرين جاري — كمّلناه من مكان ما وقفت"); resumeWorkout(); return; }
     var day={t:"تمرين سريع ٢٠ دقيقة", focus:"جسم كامل", ex: p.place==="home"? ["lunge","pushup","nordic","plank","crunch"] : ["squat","pushup","dbrow","lunge","plank"]};
     var adjQ=sessionAdjust();
     session={ dayIndex:-1, day:day, startedAt:Date.now(), quick20:true, items: day.ex.map(function(exId){
@@ -2275,6 +2336,7 @@
       var sets=[]; for(var k=0;k<2;k++) sets.push({ w:wq, r:"", done:false });
       return { ex:ex, scheme:{sets:2, reps: exId==="plank"? "30-45 ثانية":"12-15", rest:45}, sets:sets };
     })};
+    saveSession();
     renderSession(); go("workout"); stopTimer(); setTimerPreset(45);
     toast("تمرين سريع: مجموعتين لكل تمرين وراحة ٤٥ ثانية — يلا!");
   }
@@ -2323,7 +2385,7 @@
         var row=rows[si]; if(!row) return;
         var sel=document.createElement("select"); sel.className="rpe-sel"; sel.setAttribute("aria-label","شدة المجهود RPE");
         sel.innerHTML='<option value="">RPE</option>'+[6,7,8,9,10].map(function(n){ return '<option value="'+n+'"'+(st.rpe===n?" selected":"")+'>'+n+'</option>'; }).join("");
-        sel.addEventListener("change", function(){ st.rpe= sel.value? +sel.value : null; var fb=rpeFeedback(st.rpe); if(fb) toast(fb); });
+        sel.addEventListener("change", function(){ st.rpe= sel.value? +sel.value : null; var fb=rpeFeedback(st.rpe); if(fb) toast(fb); saveSession(); });
         var doneBtn=row.querySelector(".donebtn");
         if(doneBtn) row.insertBefore(sel, doneBtn);
       });
@@ -2693,6 +2755,7 @@
         var t=todayStr(); if(!S.food[t]) S.food[t]=[];
         S.food[t].push({ name:r.n, cal:r.c, protein:r.p, c:r.cb, f:r.f });
         addXP(5); save(); renderFood(); toast("اتسجلت «"+r.n+"» في أكل النهاردة (+5 XP)");
+        ["foodName","foodCal","foodProtein","foodCarbs","foodFat"].forEach(function(id){ var e=$(id); if(e) e.value=""; });
       });
     });
     // show carbs/fat on today's list rows
@@ -2703,16 +2766,10 @@
       if(fc && (f.c||f.f)) fc.innerHTML += " — كرب <span class='num'>"+(f.c||0)+"</span> جم · دهون <span class='num'>"+(f.f||0)+"</span> جم";
     });
   }
-  // patch the entry added by the original manual-add handler with carbs/fat
-  $("btnAddFood").addEventListener("click", function(){
-    var t=todayStr(), list=S.food[t]||[]; if(!list.length) return;
-    var last=list[list.length-1];
-    var cb=$("foodCarbs"), ft=$("foodFat");
-    if(cb && cb.value) last.c=parseFloat(cb.value)||0;
-    if(ft && ft.value) last.f=parseFloat(ft.value)||0;
-    if(cb) cb.value=""; if(ft) ft.value="";
-    save(); if(currentView==="food") renderFood();
-  });
+  // (v5: the old patch listener that wrote the form's carbs/fat onto the LAST
+  // entry on every button click — including rejected empty-name clicks — is
+  // removed. Carbs/fat now travel inside addFood() with the entry itself.)
+
 
   /* ================= install wrappers over the original renders ================= */
   function ensureBox(viewId, boxId){
@@ -3217,13 +3274,13 @@
   <script>
     /* Service worker (offline / installable PWA): registers sw.js next to
        index.html when the app is hosted as a flat site (e.g. GitHub Pages);
-       falls back to data:application/javascript;base64,LyogV2FsZWVkIEZpdG5lc3Mg4oCUIHNlcnZpY2Ugd29ya2VyCiAgIENhY2hlOiB3Zml0LXY0IOKAlCBidW1wIHRoZSB2ZXJzaW9uIG9uIGV2ZXJ5IHJlbGVhc2Ugc28gb2xkIGNhY2hlcyBhcmUgZHJvcHBlZC4KICAgVGhlIGFwcCBpdHNlbGYgaXMgYSBzaW5nbGUgc2VsZi1jb250YWluZWQgaW5kZXguaHRtbCAoYWxsIGltYWdlcyBhbmQgZm9udHMKICAgYXJlIGVtYmVkZGVkIGluIGl0KSwgc28gY2FjaGluZyB0aGUgcGFnZSBtYWtlcyB0aGUgd2hvbGUgYXBwIHdvcmsgb2ZmbGluZS4gKi8KdmFyIENBQ0hFID0gIndmaXQtdjQiOwp2YXIgQ09SRSA9IFsKICAiLi9pbmRleC5odG1sIiwKICAiLi8iLAogICJtYW5pZmVzdC53ZWJtYW5pZmVzdCIsCiAgImljb24tMTkyLnBuZyIsCiAgImljb24tNTEyLnBuZyIsCiAgImljb24tbWFza2FibGUtNTEyLnBuZyIKXTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiaW5zdGFsbCIsIGZ1bmN0aW9uIChldmVudCkgewogIGV2ZW50LndhaXRVbnRpbCgKICAgIGNhY2hlcy5vcGVuKENBQ0hFKS50aGVuKGZ1bmN0aW9uIChjYWNoZSkgewogICAgICAvLyBBZGQgZmlsZXMgb25lIGJ5IG9uZSBzbyBhIHNpbmdsZSBtaXNzaW5nIGZpbGUgbmV2ZXIgYmxvY2tzIGluc3RhbGwuCiAgICAgIHJldHVybiBQcm9taXNlLmFsbChDT1JFLm1hcChmdW5jdGlvbiAodXJsKSB7CiAgICAgICAgcmV0dXJuIGNhY2hlLmFkZCh1cmwpLmNhdGNoKGZ1bmN0aW9uICgpIHsgLyogb3B0aW9uYWwgZmlsZSwgc2tpcCAqLyB9KTsKICAgICAgfSkpOwogICAgfSkudGhlbihmdW5jdGlvbiAoKSB7IHJldHVybiBzZWxmLnNraXBXYWl0aW5nKCk7IH0pCiAgKTsKfSk7CgpzZWxmLmFkZEV2ZW50TGlzdGVuZXIoImFjdGl2YXRlIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgZXZlbnQud2FpdFVudGlsKAogICAgY2FjaGVzLmtleXMoKS50aGVuKGZ1bmN0aW9uIChrZXlzKSB7CiAgICAgIHJldHVybiBQcm9taXNlLmFsbChrZXlzLm1hcChmdW5jdGlvbiAoa2V5KSB7CiAgICAgICAgaWYgKGtleSAhPT0gQ0FDSEUpIHJldHVybiBjYWNoZXMuZGVsZXRlKGtleSk7CiAgICAgIH0pKTsKICAgIH0pLnRoZW4oZnVuY3Rpb24gKCkgeyByZXR1cm4gc2VsZi5jbGllbnRzLmNsYWltKCk7IH0pCiAgKTsKfSk7CgpzZWxmLmFkZEV2ZW50TGlzdGVuZXIoImZldGNoIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgdmFyIHJlcSA9IGV2ZW50LnJlcXVlc3Q7CiAgaWYgKHJlcS5tZXRob2QgIT09ICJHRVQiKSByZXR1cm47CgogIC8vIFBhZ2VzOiBuZXR3b3JrIGZpcnN0LCBmYWxsIGJhY2sgdG8gdGhlIGNhY2hlZCBjb3B5IHdoZW4gb2ZmbGluZS4KICBpZiAocmVxLm1vZGUgPT09ICJuYXZpZ2F0ZSIpIHsKICAgIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgICBmZXRjaChyZXEpLnRoZW4oZnVuY3Rpb24gKHJlcykgewogICAgICAgIHZhciBjb3B5ID0gcmVzLmNsb25lKCk7CiAgICAgICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IGNhY2hlLnB1dCgiLi9pbmRleC5odG1sIiwgY29weSk7IH0pOwogICAgICAgIHJldHVybiByZXM7CiAgICAgIH0pLmNhdGNoKGZ1bmN0aW9uICgpIHsKICAgICAgICByZXR1cm4gY2FjaGVzLm1hdGNoKCIuL2luZGV4Lmh0bWwiLCB7IGlnbm9yZVNlYXJjaDogdHJ1ZSB9KTsKICAgICAgfSkKICAgICk7CiAgICByZXR1cm47CiAgfQoKICAvLyBFdmVyeXRoaW5nIGVsc2Ugc2FtZS1vcmlnaW4gKG1hbmlmZXN0LCBpY29ucyk6IGNhY2hlIGZpcnN0LCB0aGVuIG5ldHdvcmssCiAgLy8gYW5kIHN0b3JlIGZyZXNoIGNvcGllcyBmb3IgbmV4dCB0aW1lLgogIHZhciB1cmwgPSBuZXcgVVJMKHJlcS51cmwpOwogIGlmICh1cmwub3JpZ2luID09PSBzZWxmLmxvY2F0aW9uLm9yaWdpbikgewogICAgZXZlbnQucmVzcG9uZFdpdGgoCiAgICAgIGNhY2hlcy5tYXRjaChyZXEsIHsgaWdub3JlU2VhcmNoOiB0cnVlIH0pLnRoZW4oZnVuY3Rpb24gKGhpdCkgewogICAgICAgIGlmIChoaXQpIHJldHVybiBoaXQ7CiAgICAgICAgcmV0dXJuIGZldGNoKHJlcSkudGhlbihmdW5jdGlvbiAocmVzKSB7CiAgICAgICAgICBpZiAocmVzICYmIHJlcy5vaykgewogICAgICAgICAgICB2YXIgY29weSA9IHJlcy5jbG9uZSgpOwogICAgICAgICAgICBjYWNoZXMub3BlbihDQUNIRSkudGhlbihmdW5jdGlvbiAoY2FjaGUpIHsgY2FjaGUucHV0KHJlcSwgY29weSk7IH0pOwogICAgICAgICAgfQogICAgICAgICAgcmV0dXJuIHJlczsKICAgICAgICB9KTsKICAgICAgfSkKICAgICk7CiAgfQp9KTsK in this bundled layout. Silent on failure. */
+       falls back to data:application/javascript;base64,LyogV2FsZWVkIEZpdG5lc3Mg4oCUIHNlcnZpY2Ugd29ya2VyCiAgIENhY2hlOiB3Zml0LXY1IOKAlCBidW1wIHRoZSB2ZXJzaW9uIG9uIGV2ZXJ5IHJlbGVhc2Ugc28gb2xkIGNhY2hlcyBhcmUgZHJvcHBlZC4KICAgVGhlIGFwcCBpdHNlbGYgaXMgYSBzaW5nbGUgc2VsZi1jb250YWluZWQgaW5kZXguaHRtbCAoYWxsIGltYWdlcyBhbmQgZm9udHMKICAgYXJlIGVtYmVkZGVkIGluIGl0KSwgc28gY2FjaGluZyB0aGUgcGFnZSBtYWtlcyB0aGUgd2hvbGUgYXBwIHdvcmsgb2ZmbGluZS4gKi8KdmFyIENBQ0hFID0gIndmaXQtdjUiOwp2YXIgQ09SRSA9IFsKICAiLi9pbmRleC5odG1sIiwKICAiLi8iLAogICJtYW5pZmVzdC53ZWJtYW5pZmVzdCIsCiAgImljb24tMTkyLnBuZyIsCiAgImljb24tNTEyLnBuZyIsCiAgImljb24tbWFza2FibGUtNTEyLnBuZyIKXTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiaW5zdGFsbCIsIGZ1bmN0aW9uIChldmVudCkgewogIGV2ZW50LndhaXRVbnRpbCgKICAgIGNhY2hlcy5vcGVuKENBQ0hFKS50aGVuKGZ1bmN0aW9uIChjYWNoZSkgewogICAgICAvLyBBZGQgZmlsZXMgb25lIGJ5IG9uZSBzbyBhIHNpbmdsZSBtaXNzaW5nIGZpbGUgbmV2ZXIgYmxvY2tzIGluc3RhbGwuCiAgICAgIHJldHVybiBQcm9taXNlLmFsbChDT1JFLm1hcChmdW5jdGlvbiAodXJsKSB7CiAgICAgICAgcmV0dXJuIGNhY2hlLmFkZCh1cmwpLmNhdGNoKGZ1bmN0aW9uICgpIHsgLyogb3B0aW9uYWwgZmlsZSwgc2tpcCAqLyB9KTsKICAgICAgfSkpOwogICAgfSkudGhlbihmdW5jdGlvbiAoKSB7IHJldHVybiBzZWxmLnNraXBXYWl0aW5nKCk7IH0pCiAgKTsKfSk7CgpzZWxmLmFkZEV2ZW50TGlzdGVuZXIoImFjdGl2YXRlIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgZXZlbnQud2FpdFVudGlsKAogICAgY2FjaGVzLmtleXMoKS50aGVuKGZ1bmN0aW9uIChrZXlzKSB7CiAgICAgIHJldHVybiBQcm9taXNlLmFsbChrZXlzLm1hcChmdW5jdGlvbiAoa2V5KSB7CiAgICAgICAgaWYgKGtleSAhPT0gQ0FDSEUpIHJldHVybiBjYWNoZXMuZGVsZXRlKGtleSk7CiAgICAgIH0pKTsKICAgIH0pLnRoZW4oZnVuY3Rpb24gKCkgeyByZXR1cm4gc2VsZi5jbGllbnRzLmNsYWltKCk7IH0pCiAgKTsKfSk7CgpzZWxmLmFkZEV2ZW50TGlzdGVuZXIoImZldGNoIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgdmFyIHJlcSA9IGV2ZW50LnJlcXVlc3Q7CiAgaWYgKHJlcS5tZXRob2QgIT09ICJHRVQiKSByZXR1cm47CgogIC8vIFBhZ2VzOiBuZXR3b3JrIGZpcnN0LCBmYWxsIGJhY2sgdG8gdGhlIGNhY2hlZCBjb3B5IHdoZW4gb2ZmbGluZS4KICBpZiAocmVxLm1vZGUgPT09ICJuYXZpZ2F0ZSIpIHsKICAgIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgICBmZXRjaChyZXEpLnRoZW4oZnVuY3Rpb24gKHJlcykgewogICAgICAgIHZhciBjb3B5ID0gcmVzLmNsb25lKCk7CiAgICAgICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IGNhY2hlLnB1dCgiLi9pbmRleC5odG1sIiwgY29weSk7IH0pOwogICAgICAgIHJldHVybiByZXM7CiAgICAgIH0pLmNhdGNoKGZ1bmN0aW9uICgpIHsKICAgICAgICByZXR1cm4gY2FjaGVzLm1hdGNoKCIuL2luZGV4Lmh0bWwiLCB7IGlnbm9yZVNlYXJjaDogdHJ1ZSB9KTsKICAgICAgfSkKICAgICk7CiAgICByZXR1cm47CiAgfQoKICAvLyBFdmVyeXRoaW5nIGVsc2Ugc2FtZS1vcmlnaW4gKG1hbmlmZXN0LCBpY29ucyk6IGNhY2hlIGZpcnN0LCB0aGVuIG5ldHdvcmssCiAgLy8gYW5kIHN0b3JlIGZyZXNoIGNvcGllcyBmb3IgbmV4dCB0aW1lLgogIHZhciB1cmwgPSBuZXcgVVJMKHJlcS51cmwpOwogIGlmICh1cmwub3JpZ2luID09PSBzZWxmLmxvY2F0aW9uLm9yaWdpbikgewogICAgZXZlbnQucmVzcG9uZFdpdGgoCiAgICAgIGNhY2hlcy5tYXRjaChyZXEsIHsgaWdub3JlU2VhcmNoOiB0cnVlIH0pLnRoZW4oZnVuY3Rpb24gKGhpdCkgewogICAgICAgIGlmIChoaXQpIHJldHVybiBoaXQ7CiAgICAgICAgcmV0dXJuIGZldGNoKHJlcSkudGhlbihmdW5jdGlvbiAocmVzKSB7CiAgICAgICAgICBpZiAocmVzICYmIHJlcy5vaykgewogICAgICAgICAgICB2YXIgY29weSA9IHJlcy5jbG9uZSgpOwogICAgICAgICAgICBjYWNoZXMub3BlbihDQUNIRSkudGhlbihmdW5jdGlvbiAoY2FjaGUpIHsgY2FjaGUucHV0KHJlcSwgY29weSk7IH0pOwogICAgICAgICAgfQogICAgICAgICAgcmV0dXJuIHJlczsKICAgICAgICB9KTsKICAgICAgfSkKICAgICk7CiAgfQp9KTsK in this bundled layout. Silent on failure. */
     if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
       window.addEventListener("load", function () {
         function reg(path) { return navigator.serviceWorker.register(path); }
         fetch("sw.js", { method: "HEAD" }).then(function (r) {
-          return reg(r && r.ok ? "sw.js" : "data:application/javascript;base64,LyogV2FsZWVkIEZpdG5lc3Mg4oCUIHNlcnZpY2Ugd29ya2VyCiAgIENhY2hlOiB3Zml0LXY0IOKAlCBidW1wIHRoZSB2ZXJzaW9uIG9uIGV2ZXJ5IHJlbGVhc2Ugc28gb2xkIGNhY2hlcyBhcmUgZHJvcHBlZC4KICAgVGhlIGFwcCBpdHNlbGYgaXMgYSBzaW5nbGUgc2VsZi1jb250YWluZWQgaW5kZXguaHRtbCAoYWxsIGltYWdlcyBhbmQgZm9udHMKICAgYXJlIGVtYmVkZGVkIGluIGl0KSwgc28gY2FjaGluZyB0aGUgcGFnZSBtYWtlcyB0aGUgd2hvbGUgYXBwIHdvcmsgb2ZmbGluZS4gKi8KdmFyIENBQ0hFID0gIndmaXQtdjQiOwp2YXIgQ09SRSA9IFsKICAiLi4vaW5kZXguaHRtbCIsCiAgIi4uLyIsCiAgIm1hbmlmZXN0LndlYm1hbmlmZXN0IiwKICAiaWNvbi0xOTIucG5nIiwKICAiaWNvbi01MTIucG5nIiwKICAiaWNvbi1tYXNrYWJsZS01MTIucG5nIgpdOwoKc2VsZi5hZGRFdmVudExpc3RlbmVyKCJpbnN0YWxsIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgZXZlbnQud2FpdFVudGlsKAogICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7CiAgICAgIC8vIEFkZCBmaWxlcyBvbmUgYnkgb25lIHNvIGEgc2luZ2xlIG1pc3NpbmcgZmlsZSBuZXZlciBibG9ja3MgaW5zdGFsbC4KICAgICAgcmV0dXJuIFByb21pc2UuYWxsKENPUkUubWFwKGZ1bmN0aW9uICh1cmwpIHsKICAgICAgICByZXR1cm4gY2FjaGUuYWRkKHVybCkuY2F0Y2goZnVuY3Rpb24gKCkgeyAvKiBvcHRpb25hbCBmaWxlLCBza2lwICovIH0pOwogICAgICB9KSk7CiAgICB9KS50aGVuKGZ1bmN0aW9uICgpIHsgcmV0dXJuIHNlbGYuc2tpcFdhaXRpbmcoKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiYWN0aXZhdGUiLCBmdW5jdGlvbiAoZXZlbnQpIHsKICBldmVudC53YWl0VW50aWwoCiAgICBjYWNoZXMua2V5cygpLnRoZW4oZnVuY3Rpb24gKGtleXMpIHsKICAgICAgcmV0dXJuIFByb21pc2UuYWxsKGtleXMubWFwKGZ1bmN0aW9uIChrZXkpIHsKICAgICAgICBpZiAoa2V5ICE9PSBDQUNIRSkgcmV0dXJuIGNhY2hlcy5kZWxldGUoa2V5KTsKICAgICAgfSkpOwogICAgfSkudGhlbihmdW5jdGlvbiAoKSB7IHJldHVybiBzZWxmLmNsaWVudHMuY2xhaW0oKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiZmV0Y2giLCBmdW5jdGlvbiAoZXZlbnQpIHsKICB2YXIgcmVxID0gZXZlbnQucmVxdWVzdDsKICBpZiAocmVxLm1ldGhvZCAhPT0gIkdFVCIpIHJldHVybjsKCiAgLy8gUGFnZXM6IG5ldHdvcmsgZmlyc3QsIGZhbGwgYmFjayB0byB0aGUgY2FjaGVkIGNvcHkgd2hlbiBvZmZsaW5lLgogIGlmIChyZXEubW9kZSA9PT0gIm5hdmlnYXRlIikgewogICAgZXZlbnQucmVzcG9uZFdpdGgoCiAgICAgIGZldGNoKHJlcSkudGhlbihmdW5jdGlvbiAocmVzKSB7CiAgICAgICAgdmFyIGNvcHkgPSByZXMuY2xvbmUoKTsKICAgICAgICBjYWNoZXMub3BlbihDQUNIRSkudGhlbihmdW5jdGlvbiAoY2FjaGUpIHsgY2FjaGUucHV0KCIuLi9pbmRleC5odG1sIiwgY29weSk7IH0pOwogICAgICAgIHJldHVybiByZXM7CiAgICAgIH0pLmNhdGNoKGZ1bmN0aW9uICgpIHsKICAgICAgICByZXR1cm4gY2FjaGVzLm1hdGNoKCIuLi9pbmRleC5odG1sIiwgeyBpZ25vcmVTZWFyY2g6IHRydWUgfSk7CiAgICAgIH0pCiAgICApOwogICAgcmV0dXJuOwogIH0KCiAgLy8gRXZlcnl0aGluZyBlbHNlIHNhbWUtb3JpZ2luIChtYW5pZmVzdCwgaWNvbnMpOiBjYWNoZSBmaXJzdCwgdGhlbiBuZXR3b3JrLAogIC8vIGFuZCBzdG9yZSBmcmVzaCBjb3BpZXMgZm9yIG5leHQgdGltZS4KICB2YXIgdXJsID0gbmV3IFVSTChyZXEudXJsKTsKICBpZiAodXJsLm9yaWdpbiA9PT0gc2VsZi5sb2NhdGlvbi5vcmlnaW4pIHsKICAgIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgICBjYWNoZXMubWF0Y2gocmVxLCB7IGlnbm9yZVNlYXJjaDogdHJ1ZSB9KS50aGVuKGZ1bmN0aW9uIChoaXQpIHsKICAgICAgICBpZiAoaGl0KSByZXR1cm4gaGl0OwogICAgICAgIHJldHVybiBmZXRjaChyZXEpLnRoZW4oZnVuY3Rpb24gKHJlcykgewogICAgICAgICAgaWYgKHJlcyAmJiByZXMub2spIHsKICAgICAgICAgICAgdmFyIGNvcHkgPSByZXMuY2xvbmUoKTsKICAgICAgICAgICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IGNhY2hlLnB1dChyZXEsIGNvcHkpOyB9KTsKICAgICAgICAgIH0KICAgICAgICAgIHJldHVybiByZXM7CiAgICAgICAgfSk7CiAgICAgIH0pCiAgICApOwogIH0KfSk7Cg==");
-        }).catch(function () { return reg("data:application/javascript;base64,LyogV2FsZWVkIEZpdG5lc3Mg4oCUIHNlcnZpY2Ugd29ya2VyCiAgIENhY2hlOiB3Zml0LXY0IOKAlCBidW1wIHRoZSB2ZXJzaW9uIG9uIGV2ZXJ5IHJlbGVhc2Ugc28gb2xkIGNhY2hlcyBhcmUgZHJvcHBlZC4KICAgVGhlIGFwcCBpdHNlbGYgaXMgYSBzaW5nbGUgc2VsZi1jb250YWluZWQgaW5kZXguaHRtbCAoYWxsIGltYWdlcyBhbmQgZm9udHMKICAgYXJlIGVtYmVkZGVkIGluIGl0KSwgc28gY2FjaGluZyB0aGUgcGFnZSBtYWtlcyB0aGUgd2hvbGUgYXBwIHdvcmsgb2ZmbGluZS4gKi8KdmFyIENBQ0hFID0gIndmaXQtdjQiOwp2YXIgQ09SRSA9IFsKICAiLi4vaW5kZXguaHRtbCIsCiAgIi4uLyIsCiAgIm1hbmlmZXN0LndlYm1hbmlmZXN0IiwKICAiaWNvbi0xOTIucG5nIiwKICAiaWNvbi01MTIucG5nIiwKICAiaWNvbi1tYXNrYWJsZS01MTIucG5nIgpdOwoKc2VsZi5hZGRFdmVudExpc3RlbmVyKCJpbnN0YWxsIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgZXZlbnQud2FpdFVudGlsKAogICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7CiAgICAgIC8vIEFkZCBmaWxlcyBvbmUgYnkgb25lIHNvIGEgc2luZ2xlIG1pc3NpbmcgZmlsZSBuZXZlciBibG9ja3MgaW5zdGFsbC4KICAgICAgcmV0dXJuIFByb21pc2UuYWxsKENPUkUubWFwKGZ1bmN0aW9uICh1cmwpIHsKICAgICAgICByZXR1cm4gY2FjaGUuYWRkKHVybCkuY2F0Y2goZnVuY3Rpb24gKCkgeyAvKiBvcHRpb25hbCBmaWxlLCBza2lwICovIH0pOwogICAgICB9KSk7CiAgICB9KS50aGVuKGZ1bmN0aW9uICgpIHsgcmV0dXJuIHNlbGYuc2tpcFdhaXRpbmcoKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiYWN0aXZhdGUiLCBmdW5jdGlvbiAoZXZlbnQpIHsKICBldmVudC53YWl0VW50aWwoCiAgICBjYWNoZXMua2V5cygpLnRoZW4oZnVuY3Rpb24gKGtleXMpIHsKICAgICAgcmV0dXJuIFByb21pc2UuYWxsKGtleXMubWFwKGZ1bmN0aW9uIChrZXkpIHsKICAgICAgICBpZiAoa2V5ICE9PSBDQUNIRSkgcmV0dXJuIGNhY2hlcy5kZWxldGUoa2V5KTsKICAgICAgfSkpOwogICAgfSkudGhlbihmdW5jdGlvbiAoKSB7IHJldHVybiBzZWxmLmNsaWVudHMuY2xhaW0oKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiZmV0Y2giLCBmdW5jdGlvbiAoZXZlbnQpIHsKICB2YXIgcmVxID0gZXZlbnQucmVxdWVzdDsKICBpZiAocmVxLm1ldGhvZCAhPT0gIkdFVCIpIHJldHVybjsKCiAgLy8gUGFnZXM6IG5ldHdvcmsgZmlyc3QsIGZhbGwgYmFjayB0byB0aGUgY2FjaGVkIGNvcHkgd2hlbiBvZmZsaW5lLgogIGlmIChyZXEubW9kZSA9PT0gIm5hdmlnYXRlIikgewogICAgZXZlbnQucmVzcG9uZFdpdGgoCiAgICAgIGZldGNoKHJlcSkudGhlbihmdW5jdGlvbiAocmVzKSB7CiAgICAgICAgdmFyIGNvcHkgPSByZXMuY2xvbmUoKTsKICAgICAgICBjYWNoZXMub3BlbihDQUNIRSkudGhlbihmdW5jdGlvbiAoY2FjaGUpIHsgY2FjaGUucHV0KCIuLi9pbmRleC5odG1sIiwgY29weSk7IH0pOwogICAgICAgIHJldHVybiByZXM7CiAgICAgIH0pLmNhdGNoKGZ1bmN0aW9uICgpIHsKICAgICAgICByZXR1cm4gY2FjaGVzLm1hdGNoKCIuLi9pbmRleC5odG1sIiwgeyBpZ25vcmVTZWFyY2g6IHRydWUgfSk7CiAgICAgIH0pCiAgICApOwogICAgcmV0dXJuOwogIH0KCiAgLy8gRXZlcnl0aGluZyBlbHNlIHNhbWUtb3JpZ2luIChtYW5pZmVzdCwgaWNvbnMpOiBjYWNoZSBmaXJzdCwgdGhlbiBuZXR3b3JrLAogIC8vIGFuZCBzdG9yZSBmcmVzaCBjb3BpZXMgZm9yIG5leHQgdGltZS4KICB2YXIgdXJsID0gbmV3IFVSTChyZXEudXJsKTsKICBpZiAodXJsLm9yaWdpbiA9PT0gc2VsZi5sb2NhdGlvbi5vcmlnaW4pIHsKICAgIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgICBjYWNoZXMubWF0Y2gocmVxLCB7IGlnbm9yZVNlYXJjaDogdHJ1ZSB9KS50aGVuKGZ1bmN0aW9uIChoaXQpIHsKICAgICAgICBpZiAoaGl0KSByZXR1cm4gaGl0OwogICAgICAgIHJldHVybiBmZXRjaChyZXEpLnRoZW4oZnVuY3Rpb24gKHJlcykgewogICAgICAgICAgaWYgKHJlcyAmJiByZXMub2spIHsKICAgICAgICAgICAgdmFyIGNvcHkgPSByZXMuY2xvbmUoKTsKICAgICAgICAgICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IGNhY2hlLnB1dChyZXEsIGNvcHkpOyB9KTsKICAgICAgICAgIH0KICAgICAgICAgIHJldHVybiByZXM7CiAgICAgICAgfSk7CiAgICAgIH0pCiAgICApOwogIH0KfSk7Cg=="); }).catch(function () { /* offline support unavailable — app still works */ });
+          return reg(r && r.ok ? "sw.js" : "data:application/javascript;base64,LyogV2FsZWVkIEZpdG5lc3Mg4oCUIHNlcnZpY2Ugd29ya2VyCiAgIENhY2hlOiB3Zml0LXY1IOKAlCBidW1wIHRoZSB2ZXJzaW9uIG9uIGV2ZXJ5IHJlbGVhc2Ugc28gb2xkIGNhY2hlcyBhcmUgZHJvcHBlZC4KICAgVGhlIGFwcCBpdHNlbGYgaXMgYSBzaW5nbGUgc2VsZi1jb250YWluZWQgaW5kZXguaHRtbCAoYWxsIGltYWdlcyBhbmQgZm9udHMKICAgYXJlIGVtYmVkZGVkIGluIGl0KSwgc28gY2FjaGluZyB0aGUgcGFnZSBtYWtlcyB0aGUgd2hvbGUgYXBwIHdvcmsgb2ZmbGluZS4gKi8KdmFyIENBQ0hFID0gIndmaXQtdjUiOwp2YXIgQ09SRSA9IFsKICAiLi4vaW5kZXguaHRtbCIsCiAgIi4uLyIsCiAgIm1hbmlmZXN0LndlYm1hbmlmZXN0IiwKICAiaWNvbi0xOTIucG5nIiwKICAiaWNvbi01MTIucG5nIiwKICAiaWNvbi1tYXNrYWJsZS01MTIucG5nIgpdOwoKc2VsZi5hZGRFdmVudExpc3RlbmVyKCJpbnN0YWxsIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgZXZlbnQud2FpdFVudGlsKAogICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7CiAgICAgIC8vIEFkZCBmaWxlcyBvbmUgYnkgb25lIHNvIGEgc2luZ2xlIG1pc3NpbmcgZmlsZSBuZXZlciBibG9ja3MgaW5zdGFsbC4KICAgICAgcmV0dXJuIFByb21pc2UuYWxsKENPUkUubWFwKGZ1bmN0aW9uICh1cmwpIHsKICAgICAgICByZXR1cm4gY2FjaGUuYWRkKHVybCkuY2F0Y2goZnVuY3Rpb24gKCkgeyAvKiBvcHRpb25hbCBmaWxlLCBza2lwICovIH0pOwogICAgICB9KSk7CiAgICB9KS50aGVuKGZ1bmN0aW9uICgpIHsgcmV0dXJuIHNlbGYuc2tpcFdhaXRpbmcoKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiYWN0aXZhdGUiLCBmdW5jdGlvbiAoZXZlbnQpIHsKICBldmVudC53YWl0VW50aWwoCiAgICBjYWNoZXMua2V5cygpLnRoZW4oZnVuY3Rpb24gKGtleXMpIHsKICAgICAgcmV0dXJuIFByb21pc2UuYWxsKGtleXMubWFwKGZ1bmN0aW9uIChrZXkpIHsKICAgICAgICBpZiAoa2V5ICE9PSBDQUNIRSkgcmV0dXJuIGNhY2hlcy5kZWxldGUoa2V5KTsKICAgICAgfSkpOwogICAgfSkudGhlbihmdW5jdGlvbiAoKSB7IHJldHVybiBzZWxmLmNsaWVudHMuY2xhaW0oKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiZmV0Y2giLCBmdW5jdGlvbiAoZXZlbnQpIHsKICB2YXIgcmVxID0gZXZlbnQucmVxdWVzdDsKICBpZiAocmVxLm1ldGhvZCAhPT0gIkdFVCIpIHJldHVybjsKCiAgLy8gUGFnZXM6IG5ldHdvcmsgZmlyc3QsIGZhbGwgYmFjayB0byB0aGUgY2FjaGVkIGNvcHkgd2hlbiBvZmZsaW5lLgogIGlmIChyZXEubW9kZSA9PT0gIm5hdmlnYXRlIikgewogICAgZXZlbnQucmVzcG9uZFdpdGgoCiAgICAgIGZldGNoKHJlcSkudGhlbihmdW5jdGlvbiAocmVzKSB7CiAgICAgICAgdmFyIGNvcHkgPSByZXMuY2xvbmUoKTsKICAgICAgICBjYWNoZXMub3BlbihDQUNIRSkudGhlbihmdW5jdGlvbiAoY2FjaGUpIHsgY2FjaGUucHV0KCIuLi9pbmRleC5odG1sIiwgY29weSk7IH0pOwogICAgICAgIHJldHVybiByZXM7CiAgICAgIH0pLmNhdGNoKGZ1bmN0aW9uICgpIHsKICAgICAgICByZXR1cm4gY2FjaGVzLm1hdGNoKCIuLi9pbmRleC5odG1sIiwgeyBpZ25vcmVTZWFyY2g6IHRydWUgfSk7CiAgICAgIH0pCiAgICApOwogICAgcmV0dXJuOwogIH0KCiAgLy8gRXZlcnl0aGluZyBlbHNlIHNhbWUtb3JpZ2luIChtYW5pZmVzdCwgaWNvbnMpOiBjYWNoZSBmaXJzdCwgdGhlbiBuZXR3b3JrLAogIC8vIGFuZCBzdG9yZSBmcmVzaCBjb3BpZXMgZm9yIG5leHQgdGltZS4KICB2YXIgdXJsID0gbmV3IFVSTChyZXEudXJsKTsKICBpZiAodXJsLm9yaWdpbiA9PT0gc2VsZi5sb2NhdGlvbi5vcmlnaW4pIHsKICAgIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgICBjYWNoZXMubWF0Y2gocmVxLCB7IGlnbm9yZVNlYXJjaDogdHJ1ZSB9KS50aGVuKGZ1bmN0aW9uIChoaXQpIHsKICAgICAgICBpZiAoaGl0KSByZXR1cm4gaGl0OwogICAgICAgIHJldHVybiBmZXRjaChyZXEpLnRoZW4oZnVuY3Rpb24gKHJlcykgewogICAgICAgICAgaWYgKHJlcyAmJiByZXMub2spIHsKICAgICAgICAgICAgdmFyIGNvcHkgPSByZXMuY2xvbmUoKTsKICAgICAgICAgICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IGNhY2hlLnB1dChyZXEsIGNvcHkpOyB9KTsKICAgICAgICAgIH0KICAgICAgICAgIHJldHVybiByZXM7CiAgICAgICAgfSk7CiAgICAgIH0pCiAgICApOwogIH0KfSk7Cg==");
+        }).catch(function () { return reg("data:application/javascript;base64,LyogV2FsZWVkIEZpdG5lc3Mg4oCUIHNlcnZpY2Ugd29ya2VyCiAgIENhY2hlOiB3Zml0LXY1IOKAlCBidW1wIHRoZSB2ZXJzaW9uIG9uIGV2ZXJ5IHJlbGVhc2Ugc28gb2xkIGNhY2hlcyBhcmUgZHJvcHBlZC4KICAgVGhlIGFwcCBpdHNlbGYgaXMgYSBzaW5nbGUgc2VsZi1jb250YWluZWQgaW5kZXguaHRtbCAoYWxsIGltYWdlcyBhbmQgZm9udHMKICAgYXJlIGVtYmVkZGVkIGluIGl0KSwgc28gY2FjaGluZyB0aGUgcGFnZSBtYWtlcyB0aGUgd2hvbGUgYXBwIHdvcmsgb2ZmbGluZS4gKi8KdmFyIENBQ0hFID0gIndmaXQtdjUiOwp2YXIgQ09SRSA9IFsKICAiLi4vaW5kZXguaHRtbCIsCiAgIi4uLyIsCiAgIm1hbmlmZXN0LndlYm1hbmlmZXN0IiwKICAiaWNvbi0xOTIucG5nIiwKICAiaWNvbi01MTIucG5nIiwKICAiaWNvbi1tYXNrYWJsZS01MTIucG5nIgpdOwoKc2VsZi5hZGRFdmVudExpc3RlbmVyKCJpbnN0YWxsIiwgZnVuY3Rpb24gKGV2ZW50KSB7CiAgZXZlbnQud2FpdFVudGlsKAogICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7CiAgICAgIC8vIEFkZCBmaWxlcyBvbmUgYnkgb25lIHNvIGEgc2luZ2xlIG1pc3NpbmcgZmlsZSBuZXZlciBibG9ja3MgaW5zdGFsbC4KICAgICAgcmV0dXJuIFByb21pc2UuYWxsKENPUkUubWFwKGZ1bmN0aW9uICh1cmwpIHsKICAgICAgICByZXR1cm4gY2FjaGUuYWRkKHVybCkuY2F0Y2goZnVuY3Rpb24gKCkgeyAvKiBvcHRpb25hbCBmaWxlLCBza2lwICovIH0pOwogICAgICB9KSk7CiAgICB9KS50aGVuKGZ1bmN0aW9uICgpIHsgcmV0dXJuIHNlbGYuc2tpcFdhaXRpbmcoKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiYWN0aXZhdGUiLCBmdW5jdGlvbiAoZXZlbnQpIHsKICBldmVudC53YWl0VW50aWwoCiAgICBjYWNoZXMua2V5cygpLnRoZW4oZnVuY3Rpb24gKGtleXMpIHsKICAgICAgcmV0dXJuIFByb21pc2UuYWxsKGtleXMubWFwKGZ1bmN0aW9uIChrZXkpIHsKICAgICAgICBpZiAoa2V5ICE9PSBDQUNIRSkgcmV0dXJuIGNhY2hlcy5kZWxldGUoa2V5KTsKICAgICAgfSkpOwogICAgfSkudGhlbihmdW5jdGlvbiAoKSB7IHJldHVybiBzZWxmLmNsaWVudHMuY2xhaW0oKTsgfSkKICApOwp9KTsKCnNlbGYuYWRkRXZlbnRMaXN0ZW5lcigiZmV0Y2giLCBmdW5jdGlvbiAoZXZlbnQpIHsKICB2YXIgcmVxID0gZXZlbnQucmVxdWVzdDsKICBpZiAocmVxLm1ldGhvZCAhPT0gIkdFVCIpIHJldHVybjsKCiAgLy8gUGFnZXM6IG5ldHdvcmsgZmlyc3QsIGZhbGwgYmFjayB0byB0aGUgY2FjaGVkIGNvcHkgd2hlbiBvZmZsaW5lLgogIGlmIChyZXEubW9kZSA9PT0gIm5hdmlnYXRlIikgewogICAgZXZlbnQucmVzcG9uZFdpdGgoCiAgICAgIGZldGNoKHJlcSkudGhlbihmdW5jdGlvbiAocmVzKSB7CiAgICAgICAgdmFyIGNvcHkgPSByZXMuY2xvbmUoKTsKICAgICAgICBjYWNoZXMub3BlbihDQUNIRSkudGhlbihmdW5jdGlvbiAoY2FjaGUpIHsgY2FjaGUucHV0KCIuLi9pbmRleC5odG1sIiwgY29weSk7IH0pOwogICAgICAgIHJldHVybiByZXM7CiAgICAgIH0pLmNhdGNoKGZ1bmN0aW9uICgpIHsKICAgICAgICByZXR1cm4gY2FjaGVzLm1hdGNoKCIuLi9pbmRleC5odG1sIiwgeyBpZ25vcmVTZWFyY2g6IHRydWUgfSk7CiAgICAgIH0pCiAgICApOwogICAgcmV0dXJuOwogIH0KCiAgLy8gRXZlcnl0aGluZyBlbHNlIHNhbWUtb3JpZ2luIChtYW5pZmVzdCwgaWNvbnMpOiBjYWNoZSBmaXJzdCwgdGhlbiBuZXR3b3JrLAogIC8vIGFuZCBzdG9yZSBmcmVzaCBjb3BpZXMgZm9yIG5leHQgdGltZS4KICB2YXIgdXJsID0gbmV3IFVSTChyZXEudXJsKTsKICBpZiAodXJsLm9yaWdpbiA9PT0gc2VsZi5sb2NhdGlvbi5vcmlnaW4pIHsKICAgIGV2ZW50LnJlc3BvbmRXaXRoKAogICAgICBjYWNoZXMubWF0Y2gocmVxLCB7IGlnbm9yZVNlYXJjaDogdHJ1ZSB9KS50aGVuKGZ1bmN0aW9uIChoaXQpIHsKICAgICAgICBpZiAoaGl0KSByZXR1cm4gaGl0OwogICAgICAgIHJldHVybiBmZXRjaChyZXEpLnRoZW4oZnVuY3Rpb24gKHJlcykgewogICAgICAgICAgaWYgKHJlcyAmJiByZXMub2spIHsKICAgICAgICAgICAgdmFyIGNvcHkgPSByZXMuY2xvbmUoKTsKICAgICAgICAgICAgY2FjaGVzLm9wZW4oQ0FDSEUpLnRoZW4oZnVuY3Rpb24gKGNhY2hlKSB7IGNhY2hlLnB1dChyZXEsIGNvcHkpOyB9KTsKICAgICAgICAgIH0KICAgICAgICAgIHJldHVybiByZXM7CiAgICAgICAgfSk7CiAgICAgIH0pCiAgICApOwogIH0KfSk7Cg=="); }).catch(function () { /* offline support unavailable — app still works */ });
       });
     }
   </script>
